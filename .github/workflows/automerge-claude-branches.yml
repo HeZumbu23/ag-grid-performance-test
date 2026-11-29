@@ -1,0 +1,39 @@
+name: Auto-merge claude/* branches to main
+on:
+  push:
+    branches: ["claude/**"]
+permissions:
+  contents: write
+concurrency:
+  group: automerge-main
+  cancel-in-progress: false
+jobs:
+  automerge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # Erster Push in ein leeres Repo: main existiert noch nicht -> aus dem Branch anlegen
+      - name: Create main if missing
+        id: bootstrap
+        run: |
+          if git ls-remote --exit-code --heads origin main >/dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            git push origin "HEAD:refs/heads/main"
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Merge pushed branch into main
+        if: steps.bootstrap.outputs.exists == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git fetch origin main
+          git checkout -B main origin/main
+          git fetch origin "${{ github.ref_name }}"
+          git merge --no-edit "origin/${{ github.ref_name }}" \
+            -m "Auto-merge ${{ github.ref_name }} into main"
+      - name: Push main
+        if: steps.bootstrap.outputs.exists == 'true'
+        run: git push origin main

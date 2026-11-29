@@ -1,0 +1,168 @@
+<header class="top">
+  <div class="brand">
+    <img src="favicon.svg" alt="" width="22" height="22" />
+    <h1>AG Grid Performance-Test</h1>
+    <span class="sub">Server-Side Row Model · {{ columns().length }} Spalten · {{ num(rowCount()) }} Zeilen</span>
+  </div>
+  <div class="live">
+    <span class="pill" [class.bad]="fps() < 30" [class.ok]="fps() >= 50">{{ fps() }} FPS</span>
+    <span class="pill" [class.busy]="pending() > 0">{{ pending() }} Requests offen</span>
+    @if (testRunning(); as t) {
+      <span class="pill busy">{{ t }} läuft …</span>
+    }
+  </div>
+</header>
+
+<section class="toolbar">
+  <fieldset>
+    <legend>Grid (Neuaufbau)</legend>
+    <label>Blockgröße <input type="number" min="10" max="5000" step="10" [value]="blockSize()" (change)="blockSize.set(input($event))" /></label>
+    <label title="0 = unbegrenzt">Max. Blöcke <input type="number" min="0" max="10000" [value]="maxBlocks()" (change)="maxBlocks.set(input($event))" /></label>
+    <label>Debounce ms <input type="number" min="0" max="2000" [value]="debounceMs()" (change)="debounceMs.set(input($event))" /></label>
+    <label>Parallel <input type="number" min="1" max="10" [value]="maxConcurrent()" (change)="maxConcurrent.set(input($event))" /></label>
+    <label>Row-Buffer <input type="number" min="0" max="200" [value]="rowBuffer()" (change)="rowBuffer.set(input($event))" /></label>
+    <button (click)="buildGrid()" [disabled]="!columns().length || !!seeding()">Anwenden</button>
+  </fieldset>
+
+  <fieldset>
+    <legend>Copy &amp; Paste-Generator (Excel-Format)</legend>
+    <label>Zeilen <input type="number" min="1" max="300000" step="1000" [value]="genRows()" (change)="genRows.set(input($event))" /></label>
+    <label>Spalten <input type="number" min="1" max="60" [value]="genCols()" (change)="genCols.set(input($event))" /></label>
+    <button (click)="copyGeneratedToClipboard()" title="Erzeugt TSV und legt es in die Zwischenablage – danach Zelle wählen und Strg+V">In Zwischenablage</button>
+    <button class="primary" (click)="pasteGenerated()" [disabled]="!gridAlive() || !!pasteProgress()" title="Fügt an der markierten Zelle ein (ohne Zwischenablage)">Direkt einfügen</button>
+  </fieldset>
+
+  <fieldset>
+    <legend>Automatische Tests</legend>
+    <label>Sprünge <input type="number" min="1" max="500" [value]="jumpTestCount()" (change)="jumpTestCount.set(input($event))" /></label>
+    <button (click)="runJumpTest()" [disabled]="!gridAlive() || !!testRunning()">Sprung-Test</button>
+    <label>Sek. <input type="number" min="1" max="120" [value]="scrollSeconds()" (change)="scrollSeconds.set(input($event))" /></label>
+    <button (click)="runScrollTest()" [disabled]="!gridAlive() || !!testRunning()">Scroll-Test</button>
+    <label>Edits <input type="number" min="1" max="5000" [value]="editTestCount()" (change)="editTestCount.set(input($event))" /></label>
+    <button (click)="runEditTest()" [disabled]="!gridAlive() || !!testRunning()">Edit-Test</button>
+  </fieldset>
+</section>
+
+<main class="content">
+  <div class="grid-wrap">
+    @if (loadError(); as err) {
+      <div class="notice error">
+        <strong>Backend nicht erreichbar.</strong> {{ err }}
+      </div>
+    } @else if (seeding(); as s) {
+      <div class="notice">
+        <strong>Testdaten werden erzeugt …</strong>
+        <div class="bar"><div [style.width.%]="seedPercent()"></div></div>
+        {{ num(s.done) }} / {{ num(s.total) }} Zeilen · {{ num(s.ms / 1000, 1) }} s
+      </div>
+    } @else if (needsSeed()) {
+      <div class="notice">
+        <strong>Die Datenbank enthält {{ num(rowCount()) }} von {{ num(targetRows()) }} Zeilen.</strong>
+        <p>Die Testdaten (60 Spalten) werden serverseitig in SQLite erzeugt – in Blöcken à 25.000 Zeilen.</p>
+        <button class="primary" (click)="seed(false)">Testdaten erzeugen</button>
+      </div>
+    }
+
+    @if (gridAlive() && gridOptions(); as opts) {
+      <div class="grid-host" (paste)="onPaste($event)">
+        <ag-grid-angular class="grid" [gridOptions]="opts" [theme]="theme" />
+      </div>
+    }
+
+    @if (pasteProgress(); as p) {
+      <div class="overlay">
+        <div class="overlay-box">
+          <strong>{{ p.phase }}</strong>
+          <div class="bar"><div [style.width.%]="p.total ? (100 * p.done) / p.total : 0"></div></div>
+          {{ num(p.done) }} / {{ num(p.total) }} Zeilen
+        </div>
+      </div>
+    }
+  </div>
+
+  <aside class="side">
+    <section>
+      <h2>Laden (Blöcke)</h2>
+      <ng-container *ngTemplateOutlet="stats; context: { $implicit: blockLoad.stats(), label: 'Roundtrip' }" />
+      <ng-container *ngTemplateOutlet="stats; context: { $implicit: blockServer.stats(), label: 'Server' }" />
+      <ng-container *ngTemplateOutlet="stats; context: { $implicit: jump.stats(), label: 'Sprung → sichtbar' }" />
+      @if (scrollResult(); as s) {
+        <div class="kv">
+          <span>Scroll-Test</span>
+          <span>Ø {{ s.avgFps | number: '1.0-1' }} FPS · min {{ s.minFps | number: '1.0-0' }} · {{ s.longFrames }} lange Frames · {{ s.blocks }} Blöcke</span>
+        </div>
+      }
+    </section>
+
+    <section>
+      <h2>Schreiben (Einzelzellen)</h2>
+      <ng-container *ngTemplateOutlet="stats; context: { $implicit: editRoundtrip.stats(), label: 'Roundtrip' }" />
+      <ng-container *ngTemplateOutlet="stats; context: { $implicit: editServer.stats(), label: 'Server' }" />
+    </section>
+
+    <section>
+      <h2>Copy &amp; Paste</h2>
+      @if (lastPaste(); as p) {
+        <table class="paste">
+          <tr><th>Quelle / Modus</th><td>{{ p.source }} / {{ p.mode }}</td></tr>
+          <tr><th>Umfang</th><td>{{ num(p.rows) }} × {{ p.cols }} = {{ num(p.cells) }} Zellen</td></tr>
+          <tr><th>Payload</th><td>{{ num(p.bytes / 1048576, 2) }} MB</td></tr>
+          <tr><th>Parsen</th><td>{{ num(p.parseMs) }} ms</td></tr>
+          <tr><th>Ziel-IDs</th><td>{{ num(p.resolveMs) }} ms</td></tr>
+          <tr><th>Upload (Server)</th><td>{{ num(p.uploadMs) }} ms ({{ num(p.serverMs) }} ms)</td></tr>
+          <tr><th>Grid-Refresh</th><td>{{ num(p.refreshMs) }} ms</td></tr>
+          <tr><th>Gesamt</th><td><strong>{{ num(p.totalMs) }} ms</strong></td></tr>
+          @if (p.invalid) {
+            <tr class="warn"><th>Ungültig</th><td>{{ num(p.invalid) }} Werte → leer</td></tr>
+          }
+        </table>
+        @if (pasteHistory().length > 1) {
+          <ul class="hist">
+            @for (h of pasteHistory().slice(1); track $index) {
+              <li>{{ num(h.cells) }} Zellen · {{ num(h.totalMs) }} ms</li>
+            }
+          </ul>
+        }
+      } @else {
+        <p class="hint">Zelle (oder Bereich) markieren und <kbd>Strg</kbd>+<kbd>V</kbd> mit Daten aus Excel – oder den Generator oben nutzen.</p>
+      }
+    </section>
+
+    <section class="log">
+      <h2>
+        Log
+        <button class="link" (click)="resetMetrics()">Metriken zurücksetzen</button>
+      </h2>
+      <ul>
+        @for (l of logs(); track $index) {
+          <li [class]="l.level.toLowerCase()"><span>{{ l.ts }}</span> {{ l.msg }}</li>
+        }
+      </ul>
+    </section>
+
+    <section class="admin">
+      <h2>Verwaltung</h2>
+      <button (click)="seed(true)" [disabled]="!!seeding()">Daten neu erzeugen</button>
+      <label class="lic">
+        AG-Grid-Enterprise-Lizenz (optional, nur im Browser gespeichert)
+        <input type="password" [value]="licenseKey()" (input)="licenseKey.set(text($event))" placeholder="Ohne Lizenz: Trial-Wasserzeichen" />
+      </label>
+      <button (click)="saveLicense()">Lizenz speichern &amp; neu laden</button>
+    </section>
+  </aside>
+</main>
+
+<footer>{{ footer() }}</footer>
+
+<ng-template #stats let-s let-label="label">
+  <div class="kv">
+    <span>{{ label }}</span>
+    @if (s.count) {
+      <span>
+        n={{ num(s.count) }} · Ø {{ num(s.avg) }} · p50 {{ num(s.p50) }} · p95 {{ num(s.p95) }} · max {{ num(s.max) }} ms
+      </span>
+    } @else {
+      <span class="muted">–</span>
+    }
+  </div>
+</ng-template>

@@ -1,0 +1,4 @@
+# lokale Testdaten (tools/devserver.py)
+.data/
+__pycache__/
+*.pyc
